@@ -4,14 +4,18 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Tracer Summary Report</title>
-<link rel="stylesheet" href="/static/style.css">
+<link rel="icon" type="image/png" href="{{ url_for('static', filename='brand-logo.png') }}">
+<link rel="apple-touch-icon" href="{{ url_for('static', filename='brand-logo.png') }}">
+<meta name="theme-color" content="#EAF7FB">
+<link rel="stylesheet" href="{{ url_for('static', filename='fonts.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
 
 <div class="page">
 
   <header class="masthead">
-    <img class="masthead-logo" src="{{ url_for('static', filename='logo.png') }}" alt="Tracer Summary Report logo">
+    <img class="masthead-logo" src="{{ url_for('static', filename='brand-logo.png') }}" alt="Wejdan Boharam logo" width="84" height="84">
     <div class="masthead-text">
       <h1>Tracer Summary Report</h1>
       <p class="masthead-subtitle">Tracer Summary Tool</p>
@@ -178,11 +182,11 @@
   </main>
 
   <footer>
-    <p>&copy; 2026 Wejdan Boharam. All Rights Reserved.</p>
+    <p>&copy; Wejdan Boharam. All Rights Reserved.</p>
   </footer>
 
 </div>
 
-<script src="/static/app.js"></script>
+<script src="{{ url_for('static', filename='app.js') }}"></script>
 </body>
 </html>

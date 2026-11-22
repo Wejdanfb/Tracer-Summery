@@ -149,8 +149,8 @@
       (t.warnings || []).forEach((m) => { issues += '<span class="issue warn">' + esc(m) + "</span>"; });
       return "<tr>" +
         '<td class="c-num">' + (i + 1) + "</td>" +
-        '<td><div class="fname"><span class="' + (t.valid ? "tick" : "cross") + '">' + (t.valid ? "✓" : "✗") + "</span><div>" + esc(t.filename) + issues + "</div></div></td>" +
-        '<td class="unit-cell">' + esc(t.unit || "—") + "</td>" +
+        '<td><div class="fname"><span class="' + (t.valid ? "tick" : "cross") + '">' + (t.valid ? "✓" : "✗") + "</span><div><span dir=\"auto\">" + esc(t.filename) + "</span>" + issues + "</div></div></td>" +
+        '<td class="unit-cell" dir="auto">' + esc(t.unit || "—") + "</td>" +
         '<td class="c-right">' + esc(t.score_text || "—") + "</td>" +
         '<td class="c-right">' + (t.valid ? t.findings : "—") + "</td>" +
         '<td><span class="badge ' + cls + '">' + label + "</span></td>" +
@@ -270,7 +270,7 @@
       el.btnDownload.textContent = "DOWNLOAD " + r.download_name;
       el.btnDownload.setAttribute("download", r.download_name);
       el.unitsBody.innerHTML = (r.units || []).map((u) =>
-        "<tr><td><b>" + esc(u.unit) + '</b></td><td class="c-right">' + esc(u.score) + '</td><td class="c-right">' + u.findings + "</td><td>" + esc(u.file) + "</td></tr>").join("");
+        "<tr><td dir=\"auto\"><b>" + esc(u.unit) + '</b></td><td class="c-right">' + esc(u.score) + '</td><td class="c-right">' + u.findings + "</td><td>" + esc(u.file) + "</td></tr>").join("");
       el.checksSummary.textContent = "Output checks (" + r.checks_passed + "/" + r.checks_total + " passed)";
       el.checkList.innerHTML = (r.checks || []).map((c) => '<li class="' + (c.ok ? "ok" : "bad") + '">' + esc(c.m) + "</li>").join("");
     }
