@@ -30,43 +30,34 @@
 
   <main>
 
-    <!-- A. UPLOAD EXCEL FILE -->
+    <!-- A. UPLOAD EXCEL FILES -->
     <section class="panel" id="panel-upload">
       <div class="panel-head">
-        <h2>Upload Excel File</h2>
-        <p class="panel-sub">One Excel workbook in which every worksheet is a unit&rsquo;s Nursing Tracer.
-          Supporting sheets such as <i>Lists</i> are skipped automatically.</p>
+        <h2>Upload Multiple Tracer Excel Files</h2>
+        <p class="panel-sub">Add one or more Excel workbooks. Every worksheet that is a Nursing Tracer becomes one unit
+          in the summary; supporting sheets such as <i>Lists</i> or <i>Reference</i> are skipped automatically.</p>
       </div>
 
       <div class="dropzone" id="dz-workbook" tabindex="0">
         <div class="dropzone-icon" aria-hidden="true">
           <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 18v-6"/><path d="m9 15 3-3 3 3"/></svg>
         </div>
-        <p class="dropzone-title">Drag &amp; drop the Excel file here</p>
+        <p class="dropzone-title">Drag &amp; drop the Excel files here</p>
         <p class="dropzone-sub">or</p>
-        <button type="button" class="btn btn-primary" id="btn-workbook">Upload Excel File</button>
-        <p class="dropzone-hint">One .xlsx workbook</p>
-        <input type="file" id="input-workbook" accept=".xlsx" hidden>
+        <button type="button" class="btn btn-primary" id="btn-workbook">Upload Multiple Tracer Excel Files</button>
+        <p class="dropzone-hint">.xlsx &middot; you can select several workbooks at once</p>
+        <input type="file" id="input-workbook" accept=".xlsx" multiple hidden>
       </div>
 
-      <div class="workbook-card" id="workbook-card" hidden>
-        <div class="workbook-head">
-          <span class="status-dot" id="wb-dot"></span>
-          <div class="workbook-text">
-            <div class="workbook-name" id="wb-name" dir="auto"></div>
-            <div class="workbook-sub" id="wb-sub"></div>
+      <div class="file-block" id="wb-block" hidden>
+        <div class="file-block-head">
+          <span id="wb-count">0 files</span>
+          <div class="file-block-actions">
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-add-more">+ Add more files</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-clear">Clear all</button>
           </div>
-          <button type="button" class="btn btn-ghost btn-sm" id="btn-replace">Replace file</button>
         </div>
-        <details class="details details-inline" id="wb-details">
-          <summary id="wb-details-summary">Show worksheets</summary>
-          <div class="table-wrap">
-            <table class="file-table">
-              <thead><tr><th>Worksheet</th><th>Unit (C6)</th><th class="c-right">Final score</th><th class="c-right">Findings</th><th>Status</th></tr></thead>
-              <tbody id="wb-body"></tbody>
-            </table>
-          </div>
-        </details>
+        <div id="wb-list" class="wb-list"></div>
       </div>
     </section>
 
@@ -82,7 +73,7 @@
         </div>
         <button type="button" class="btn btn-export" id="btn-export" disabled>EXPORT</button>
       </div>
-      <p class="export-status" id="export-status">Upload the Excel file to begin.</p>
+      <p class="export-status" id="export-status">Upload the Excel files to begin.</p>
 
       <div class="progress-block" id="progress-block" hidden>
         <div class="progress-bar"><div class="progress-fill" id="progress-fill"></div></div>
@@ -100,21 +91,25 @@
         </div>
       </div>
 
-      <div class="stats" id="stats"></div>
+      <div class="stats stats-6" id="stats"></div>
 
       <div class="download-row">
         <a class="btn btn-download" id="btn-download" href="#">DOWNLOAD</a>
       </div>
 
       <div id="failed-block" hidden>
-        <h3 class="sub-h">Worksheets not included</h3>
+        <h3 class="sub-h">Not included (errors)</h3>
         <ul class="issue-list" id="failed-list"></ul>
       </div>
 
       <details class="details">
         <summary>Units in this summary</summary>
-        <table class="mini-table"><thead><tr><th>Unit</th><th class="c-right">Score</th><th class="c-right">Findings</th><th>Worksheet</th></tr></thead>
+        <table class="mini-table"><thead><tr><th>Unit</th><th class="c-right">Score</th><th class="c-right">Findings</th><th>Workbook &rsaquo; worksheet</th></tr></thead>
           <tbody id="units-body"></tbody></table>
+      </details>
+      <details class="details">
+        <summary id="skipped-summary">Skipped worksheets</summary>
+        <ul class="plain-list" id="skipped-list"></ul>
       </details>
       <details class="details">
         <summary id="checks-summary">Output checks</summary>

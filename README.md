@@ -1,7 +1,7 @@
 # MCH Tracer Summary
 
-Turns ONE Excel workbook of Nursing Tracers (one worksheet per unit) into the
-Tracer Summary report, using the Tracer Summary template that is built into the
+Turns one or MORE Excel workbooks of Nursing Tracers (each workbook can hold many
+worksheets, one worksheet per unit) into ONE Tracer Summary report, using the Tracer Summary template that is built into the
 project. Uploaded files are only read, never changed.
 
 ## How to use (Windows)
@@ -11,13 +11,18 @@ project. Uploaded files are only read, never changed.
 2. Extract the ZIP to any folder.
 3. Double-click **run.bat**. The first time, it installs Flask, openpyxl and Pillow (needs internet once).
    Your browser opens at http://127.0.0.1:5051. Keep the black window open while you work; close it to stop.
-4. **Upload Excel File** – the one workbook with all the tracer worksheets.
+4. **Upload Multiple Tracer Excel Files** – select one or several workbooks at once (or drag them in).
+   Use **+ Add more files** to add more, and **×** to remove a file before exporting.
 5. **File Name** – the name of the exported file (default `TRACER SUMMARY`).
 6. Click **EXPORT**, then **DOWNLOAD**.
 
 ## Which worksheets are used
 
-Every worksheet in the workbook is checked. A worksheet is treated as a Nursing Tracer
+Every worksheet of every uploaded workbook is checked, workbook by workbook.
+All valid tracer worksheets from ALL workbooks go into ONE summary, in upload order
+(workbook 1's sheets first, then workbook 2's, …).
+A workbook that cannot be opened is reported and skipped; the others are still exported.
+The same file uploaded twice is flagged as a duplicate so you can remove it. A worksheet is treated as a Nursing Tracer
 only when its own checklist header is found (No / STD No. / Checklist items / T.M /
 Scoring / Notes). Worksheet names are never used to decide.
 
@@ -38,7 +43,7 @@ Scoring / Notes). Worksheet names are never used to decide.
 | Significant Findings | Every item scored **0** or **1**, written as `STD No. — Notes`, or `STD No. — Checklist item` when Notes is empty. All findings of one worksheet go in **one cell**, one per line (Wrap Text on, row height adjusted). Items scored 2 or NA are excluded. |
 | Action Plan Submitted / Evidence of Implementation Submitted | Always blank |
 
-**One worksheet = one unit = one summary row.** Scores typed as text (`" 1 "`, `na`) are recognised.
+**One worksheet = one unit = one summary row** – also when the same unit appears in several workbooks (e.g. different months). Scores typed as text (`" 1 "`, `na`) are recognised.
 Spaces and line breaks at the very start or end of a note are trimmed; the wording is kept exactly.
 
 ## The internal Tracer Summary template
@@ -67,9 +72,9 @@ They are listed under **Output checks** on the result.
 | `summary_writer.py` | Fills the template copy |
 | `validator.py` | Checks the exported file |
 | `excel_utils.py`, `core.py` | Helpers |
-| `cli.py` | Optional command line: `python cli.py WORKBOOK.xlsx --out "TRACER SUMMARY.xlsx"` |
+| `cli.py` | Optional command line: `python cli.py WORKBOOK1.xlsx WORKBOOK2.xlsx --out "TRACER SUMMARY.xlsx"` |
 | `templates/index.html`, `static/` | Web page, styles, logo, fonts (Inter, IBM Plex Sans Arabic – SIL Open Font License) |
 | `templates/tracer_summary_template.xlsx` | The internal Tracer Summary template |
-| `uploads/`, `outputs/` | Temporary working folders, emptied each time the tool starts |
+| `uploads/`, `outputs/` | Temporary working folders. Each uploaded file gets a unique name; files are deleted when removed, when the tool starts, and after 2 hours unused |
 
 © Wejdan Boharam. All Rights Reserved.

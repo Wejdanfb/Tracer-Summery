@@ -295,6 +295,13 @@ footer p { margin: 0; }
 .progress-block { margin-top: 16px; }
 .progress-block .progress-now { font-weight: 500; font-size: 13.5px; margin: 0; }
 
+/* ---------- Multiple workbooks ---------- */
+.wb-list { display: flex; flex-direction: column; gap: 10px; }
+.workbook-sub.warn { color: var(--warn); margin-top: 2px; }
+.stats-6 { grid-template-columns: repeat(3, 1fr); }
+.plain-list { margin: 8px 0 0; padding-left: 18px; font-size: 13px; color: var(--slate); }
+.plain-list b { color: var(--navy); font-weight: 600; }
+
 /* ---------- Responsive ---------- */
 @media (max-width: 760px) {
   .page { padding: 0 16px 36px; }
@@ -303,7 +310,7 @@ footer p { margin: 0; }
   .masthead-text { padding-left: 12px; }
   .masthead-text h1 { font-size: 19px; }
   .options { grid-template-columns: 1fr; }
-  .stats { grid-template-columns: repeat(2, 1fr); }
+  .stats, .stats-6 { grid-template-columns: repeat(2, 1fr); }
   .panel { padding: 20px; }
   .btn-export, .download-row .btn { width: 100%; }
   .workbook-head { flex-wrap: wrap; }
