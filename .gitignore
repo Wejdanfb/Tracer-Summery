@@ -1,0 +1,39 @@
+# Python cache / build
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Virtual environments
+venv/
+.venv/
+env/
+ENV/
+
+# Secrets / local configuration
+.env
+.env.*
+*.pem
+*.key
+
+# Working folders (uploaded workbooks and generated summaries)
+uploads/
+outputs/
+
+# Excel files: never commit tracer workbooks or generated summaries.
+# The ONE exception is the internal Tracer Summary template.
+*.xlsx
+*.xlsm
+*.xls
+~$*
+!templates/tracer_summary_template.xlsx
+
+# OS / editor clutter
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.log
+*.tmp

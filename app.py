@@ -1,23 +1,26 @@
 """
-MCH Nursing Tracer Summary Tool - local web application
+MCH Nursing Tracer Summary Tool - web application
 
-Run:   double-click run.bat      (or:  python app.py)
-The tool starts a local server on this computer (127.0.0.1) and opens it in
-Google Chrome. Files never leave this machine.
+Run locally:  double-click run.bat   (or:  python app.py)
+On Render:    gunicorn app:app --workers 1 --threads 4 --timeout 120
+
+Workflow:  Upload ONE Excel workbook (one worksheet per unit tracer)
+           -> File Name -> EXPORT -> Download the Tracer Summary .xlsx
 
 All Excel work happens in Python with openpyxl:
-    tracer_processor.py  - reads each unit tracer (unit, final score, 0/1 findings)
-    summary_writer.py    - fills the uploaded Tracer Summary template
+    tracer_processor.py  - finds the tracer worksheets and extracts unit, final score, 0/1 findings
+    summary_writer.py    - fills a COPY of the internal Tracer Summary template
     validator.py         - re-opens the output and checks it
-The browser is only the upload / progress / download interface.
+The Tracer Summary template is part of the project:
+    templates/tracer_summary_template.xlsx   (read only - never modified)
 """
+import hashlib
 import os
 import re
 import shutil
 import socket
 import sys
 import threading
-import time
 import traceback
 import uuid
 import webbrowser
@@ -25,17 +28,17 @@ from pathlib import Path
 
 from flask import Flask, jsonify, render_template, request, send_file
 
-from excel_utils import file_sha1, fmt_pct
-from tracer_processor import process_tracer
-from summary_writer import (LAYOUT_PER_FINDING, LAYOUT_PER_UNIT, TemplateError,
-                            pick_template_sheet, write_summary)
+from core import duplicate_units
+from excel_utils import fmt_pct
+from tracer_processor import process_workbook
+from summary_writer import LAYOUT_PER_UNIT, write_summary
 from validator import validate_output
 
-import openpyxl
-
 APP_NAME = "MCH Tracer Summary"
+# All paths come from the project folder, never from the current working directory.
 BASE_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 DATA_DIR = Path(__file__).resolve().parent
+TEMPLATE_PATH = BASE_DIR / "templates" / "tracer_summary_template.xlsx"
 UPLOAD_DIR = DATA_DIR / "uploads"
 OUTPUT_DIR = DATA_DIR / "outputs"
 # Create the working folders at import time too, so the app also works under
@@ -49,8 +52,8 @@ PREFERRED_PORT = 5051  # the Chart Review tool uses 5050, so both can run togeth
 app = Flask(__name__, template_folder=str(BASE_DIR / "templates"), static_folder=str(BASE_DIR / "static"))
 app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024
 
-# Single-user local tool: in-memory state is enough.
-BATCHES = {}   # batch_id -> {"tracers": [record...], "template": record|None}
+# Single-user tool: in-memory state is enough (run with ONE worker).
+BATCHES = {}   # batch_id -> {"workbook": record | None}
 JOBS = {}      # job_id   -> job dict
 LOCK = threading.Lock()
 
@@ -58,6 +61,14 @@ LOCK = threading.Lock()
 # ---------------------------------------------------------------------------
 # helpers
 # ---------------------------------------------------------------------------
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 16), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def _safe_name(filename):
     base = os.path.basename(filename or "file.xlsx")
     return "".join(c for c in base if c.isalnum() or c in "._- ()&") or "file.xlsx"
@@ -78,51 +89,33 @@ def _batch(batch_id=None, create=True):
         if not create:
             return None, None
         bid = batch_id or uuid.uuid4().hex
-        BATCHES[bid] = {"tracers": [], "template": None}
+        BATCHES[bid] = {"workbook": None}
         (UPLOAD_DIR / bid).mkdir(parents=True, exist_ok=True)
         return bid, BATCHES[bid]
 
 
-def _analyze_tracer(rec):
-    """Run the real extraction once at upload time so the list shows unit / score / findings."""
-    res = process_tracer(rec["path"])
+def _analyze_workbook(rec):
+    """Scan the uploaded workbook so the page can show which worksheets are tracers."""
+    wb = process_workbook(rec["path"], display_name=rec["filename"])
+    dup = {r.unit.strip().upper() for rs in duplicate_units([t for t in wb.tracers if t.ok]).values() for r in rs}
     rec.update({
-        "valid": res.ok,
-        "unit": res.unit,
-        "score": res.final_score,
-        "score_text": fmt_pct(res.final_score) if res.final_score is not None else "",
-        "findings": len(res.findings) if res.ok else 0,
-        "items": len(res.items),
-        "errors": list(res.errors),
-        "warnings": list(res.warnings),
+        "error": wb.error,
+        "tracers": [{
+            "sheet": t.sheet_name, "unit": t.unit, "ok": t.ok,
+            "score_text": fmt_pct(t.final_score) if t.final_score is not None else "",
+            "findings": len(t.findings) if t.ok else 0,
+            "errors": list(t.errors), "warnings": list(t.warnings),
+            "same_unit": bool(t.ok and t.unit.strip().upper() in dup),
+        } for t in wb.tracers],
+        "skipped": [{"sheet": n, "reason": why} for n, why in wb.skipped],
     })
 
 
-def _refresh_flags(batch):
-    """Duplicate-file and same-unit flags (warnings - the user decides to keep or remove)."""
-    seen_hash, seen_unit = {}, {}
-    for rec in batch["tracers"]:
-        rec["duplicate_of"] = None
-        rec["same_unit_as"] = None
-        if rec["sha1"] in seen_hash:
-            rec["duplicate_of"] = seen_hash[rec["sha1"]]
-        else:
-            seen_hash[rec["sha1"]] = rec["filename"]
-        if rec.get("valid") and rec.get("unit"):
-            key = rec["unit"].strip().upper()
-            if key in seen_unit and not rec["duplicate_of"]:
-                rec["same_unit_as"] = seen_unit[key]
-            seen_unit.setdefault(key, rec["filename"])
-
-
-def _public_batch(bid, batch):
-    _refresh_flags(batch)
-    tracers = []
-    for r in batch["tracers"]:
-        tracers.append({k: r.get(k) for k in ("id", "filename", "valid", "unit", "score_text", "findings",
-                                               "items", "errors", "warnings", "duplicate_of", "same_unit_as")})
-    return {"batch_id": bid, "tracers": tracers, "template": batch["template"] and {
-        k: batch["template"].get(k) for k in ("filename", "valid", "error", "sheet")}}
+def _public(bid, batch):
+    wb = batch["workbook"]
+    if not wb:
+        return {"batch_id": bid, "workbook": None}
+    return {"batch_id": bid, "workbook": {k: wb.get(k) for k in ("filename", "error", "tracers", "skipped")}}
 
 
 # ---------------------------------------------------------------------------
@@ -133,217 +126,151 @@ def index():
     return render_template("index.html")
 
 
-@app.route("/api/batch/<bid>", methods=["GET"])
-def get_batch(bid):
-    bid, batch = _batch(bid, create=False)
-    if not batch:
-        return jsonify({"error": "Session expired - please reload the page."}), 404
-    return jsonify(_public_batch(bid, batch))
-
-
-@app.route("/api/tracers", methods=["POST"])
-def upload_tracers():
+@app.route("/api/workbook", methods=["POST"])
+def upload_workbook():
+    """Upload ONE .xlsx workbook. A new upload replaces the previous one."""
     bid, batch = _batch(request.form.get("batch_id"))
-    files = request.files.getlist("files")
+    files = request.files.getlist("file")
     if not files:
-        return jsonify({"error": "No files received."}), 400
-    rejected = []
-    for f in files:
-        name = f.filename or "file.xlsx"
-        if os.path.splitext(name)[1].lower() != ".xlsx":
-            rejected.append("%s (not an .xlsx file)" % name)
-            continue
-        fid = uuid.uuid4().hex[:12]
-        path = UPLOAD_DIR / bid / ("%s__%s" % (fid, _safe_name(name)))
-        f.save(str(path))
-        rec = {"id": fid, "filename": os.path.basename(name), "path": str(path), "sha1": file_sha1(str(path))}
-        try:
-            _analyze_tracer(rec)
-        except Exception as e:  # never crash the upload
-            rec.update({"valid": False, "errors": ["Could not read file: %s" % e], "warnings": [],
-                        "unit": "", "score_text": "", "findings": 0, "items": 0})
-        batch["tracers"].append(rec)
-    out = _public_batch(bid, batch)
-    out["rejected"] = rejected
-    return jsonify(out)
-
-
-@app.route("/api/tracers/<bid>/<fid>", methods=["DELETE"])
-def delete_tracer(bid, fid):
-    bid, batch = _batch(bid, create=False)
-    if not batch:
-        return jsonify({"error": "Session expired - please reload the page."}), 404
-    for r in list(batch["tracers"]):
-        if r["id"] == fid:
-            batch["tracers"].remove(r)
-            try:
-                os.remove(r["path"])
-            except OSError:
-                pass
-    return jsonify(_public_batch(bid, batch))
-
-
-@app.route("/api/tracers/<bid>/clear", methods=["POST"])
-def clear_tracers(bid):
-    bid, batch = _batch(bid, create=False)
-    if batch:
-        for r in batch["tracers"]:
-            try:
-                os.remove(r["path"])
-            except OSError:
-                pass
-        batch["tracers"] = []
-        return jsonify(_public_batch(bid, batch))
-    return jsonify({"error": "Session expired - please reload the page."}), 404
-
-
-@app.route("/api/tracers/<bid>/order", methods=["POST"])
-def reorder(bid):
-    bid, batch = _batch(bid, create=False)
-    if not batch:
-        return jsonify({"error": "Session expired - please reload the page."}), 404
-    order = (request.get_json(silent=True) or {}).get("order", [])
-    pos = {fid: i for i, fid in enumerate(order)}
-    batch["tracers"].sort(key=lambda r: pos.get(r["id"], 10 ** 6))
-    return jsonify(_public_batch(bid, batch))
-
-
-@app.route("/api/template", methods=["POST"])
-def upload_template():
-    bid, batch = _batch(request.form.get("batch_id"))
-    f = request.files.get("file")
-    if not f:
         return jsonify({"error": "No file received."}), 400
-    name = f.filename or "template.xlsx"
+    if len(files) > 1:
+        return jsonify({"error": "Please upload ONE Excel workbook (it can contain many tracer worksheets)."}), 400
+    f = files[0]
+    name = f.filename or "workbook.xlsx"
     if os.path.splitext(name)[1].lower() != ".xlsx":
-        return jsonify({"error": "The template must be an .xlsx file."}), 400
-    path = UPLOAD_DIR / bid / ("template__%s" % _safe_name(name))
+        return jsonify({"error": "Please upload an Excel workbook (.xlsx)."}), 400
+    old = batch["workbook"]
+    if old:
+        try:
+            os.remove(old["path"])
+        except OSError:
+            pass
+    path = UPLOAD_DIR / bid / ("%s__%s" % (uuid.uuid4().hex[:8], _safe_name(name)))
     f.save(str(path))
-    rec = {"filename": os.path.basename(name), "path": str(path), "valid": True, "error": None, "sheet": None}
+    rec = {"filename": os.path.basename(name), "path": str(path)}
     try:
-        ws = pick_template_sheet(openpyxl.load_workbook(str(path)))
-        rec["sheet"] = ws.title
-    except TemplateError as e:
-        rec.update(valid=False, error=str(e))
-    except Exception as e:
-        rec.update(valid=False, error="Could not open workbook (%s)." % e)
-    batch["template"] = rec
-    return jsonify(_public_batch(bid, batch))
+        _analyze_workbook(rec)
+    except Exception as e:  # never crash the upload
+        rec.update(error="Could not read the workbook: %s" % e, tracers=[], skipped=[])
+    batch["workbook"] = rec
+    return jsonify(_public(bid, batch))
 
 
-@app.route("/api/template/<bid>", methods=["DELETE"])
-def delete_template(bid):
+@app.route("/api/workbook/<bid>", methods=["DELETE"])
+def remove_workbook(bid):
     bid, batch = _batch(bid, create=False)
-    if batch:
-        batch["template"] = None
-        return jsonify(_public_batch(bid, batch))
-    return jsonify({"error": "Session expired - please reload the page."}), 404
+    if not batch:
+        return jsonify({"error": "Session expired - please reload the page."}), 404
+    if batch["workbook"]:
+        try:
+            os.remove(batch["workbook"]["path"])
+        except OSError:
+            pass
+    batch["workbook"] = None
+    return jsonify(_public(bid, batch))
 
 
 # ---------------------------------------------------------------------------
-# generation job (runs in a thread; the page polls /api/job/<id>)
+# EXPORT job (runs in a thread; the page polls /api/job/<id>)
 # ---------------------------------------------------------------------------
-@app.route("/api/generate", methods=["POST"])
-def generate():
+@app.route("/api/export", methods=["POST"])
+def export():
     data = request.get_json(silent=True) or {}
     bid, batch = _batch(data.get("batch_id"), create=False)
     if not batch:
         return jsonify({"error": "Session expired - please reload the page."}), 404
-    if not batch["tracers"]:
-        return jsonify({"error": "Please upload at least one Tracer Excel file."}), 400
-    tpl = batch["template"]
-    if not tpl:
-        return jsonify({"error": "Please upload the Tracer Summary Template."}), 400
-    if not tpl["valid"]:
-        return jsonify({"error": "The Summary template is not valid: %s" % tpl["error"]}), 400
-    layout = LAYOUT_PER_UNIT  # ONE ROW = ONE UNIT/WARD (all findings of the unit in one cell)
-    month = None
-    m = (data.get("month") or "").strip()  # "YYYY-MM" from <input type=month>
-    if m:
-        try:
-            y, mo = m.split("-")[:2]
-            import datetime as dt
-            month = dt.datetime(int(y), int(mo), 1)
-        except Exception:
-            return jsonify({"error": "MONTH\\YEAR not understood."}), 400
+    wb = batch["workbook"]
+    if not wb:
+        return jsonify({"error": "Please upload the Excel workbook first."}), 400
+    if wb.get("error"):
+        return jsonify({"error": wb["error"]}), 400
+    if not any(t["ok"] for t in wb["tracers"]):
+        return jsonify({"error": "No valid tracer worksheet was found in this workbook."}), 400
+    if not TEMPLATE_PATH.is_file():
+        return jsonify({"error": "The internal Tracer Summary template is missing: %s" % TEMPLATE_PATH}), 500
     job_id = uuid.uuid4().hex
     job = {
-        "id": job_id, "status": "running", "log": [], "current": 0, "total": len(batch["tracers"]),
+        "id": job_id, "status": "running", "log": [], "current": 0, "total": len(wb["tracers"]),
         "current_file": "", "stage": "processing", "result": None,
         "download_name": _sanitize_output_filename(data.get("output_name")) + ".xlsx",
     }
     JOBS[job_id] = job
-    tracers = [dict(r) for r in batch["tracers"]]
-    threading.Thread(target=_run_job, args=(job, tracers, dict(tpl), layout, month), daemon=True).start()
+    threading.Thread(target=_run_export, args=(job, dict(wb)), daemon=True).start()
     return jsonify({"job_id": job_id})
 
 
-def _run_job(job, tracers, tpl, layout, month):
+def _run_export(job, wbrec):
     def log(msg, kind="info"):
         job["log"].append({"t": kind, "m": msg})
 
     try:
+        template_hash = _sha256(TEMPLATE_PATH)
+        log("Workbook: %s" % wbrec["filename"], "head")
+        wbres = process_workbook(wbrec["path"], display_name=wbrec["filename"])
+        if wbres.error:
+            raise ValueError(wbres.error)
+        for name, why in wbres.skipped:
+            log("Skipped worksheet '%s' — %s" % (name, why), "info")
+
         ok, failed = [], []
-        n = len(tracers)
-        for i, rec in enumerate(tracers, 1):
-            job.update(current=i, current_file=rec["filename"])
-            log("Processing %d of %d — %s" % (i, n, rec["filename"]), "head")
-            res = process_tracer(rec["path"])
-            res.path = rec["filename"]  # show the original name, not the stored one
+        n = len(wbres.tracers)
+        job["total"] = n
+        for i, res in enumerate(wbres.tracers, 1):
+            job.update(current=i, current_file=res.sheet_name)
+            log("Processing %d of %d — worksheet '%s'" % (i, n, res.sheet_name), "head")
             for w in res.warnings:
                 log("WARNING: " + w, "warn")
             if not res.ok:
                 for e in res.errors:
-                    log("ERROR: %s — %s" % (rec["filename"], e), "err")
-                failed.append({"filename": rec["filename"], "errors": res.errors})
+                    log("ERROR: worksheet '%s' — %s" % (res.sheet_name, e), "err")
+                failed.append({"filename": "Worksheet '%s'" % res.sheet_name, "errors": res.errors})
                 continue
-            log("✓ Unit detected: %s" % res.unit, "ok")
+            log("✓ Unit detected (C6): %s" % res.unit, "ok")
             log("✓ Final score detected: %s" % fmt_pct(res.final_score), "ok")
             log("✓ %d findings extracted  (score 0: %d · score 1: %d · excluded 2: %d · NA: %d)"
                 % (len(res.findings), res.count(0), res.count(1), res.count(2), res.count("NA")), "ok")
-            if rec.get("duplicate_of"):
-                log("WARNING: Duplicate file detected: %s (same as %s) — kept as requested"
-                    % (rec["filename"], rec["duplicate_of"]), "warn")
             ok.append(res)
 
         if not ok:
             job.update(status="failed", stage="done")
             job["result"] = {"success": False, "files_processed": 0, "findings": 0,
                              "errors": len(failed), "failed": failed, "checks": [],
-                             "message": "No tracer file could be processed."}
+                             "message": "No tracer worksheet could be processed."}
             return
 
         job.update(stage="writing", current_file="")
-        log("Writing the Tracer Summary into the template…", "head")
+        log("Filling the internal Tracer Summary template…", "head")
         out_path = OUTPUT_DIR / ("%s.xlsx" % job["id"])
-        info = write_summary(tpl["path"], ok, str(out_path), layout=layout, month_value=month,
+        info = write_summary(str(TEMPLATE_PATH), ok, str(out_path), layout=LAYOUT_PER_UNIT,
                              log=lambda m: log(m, "info"))
         job.update(stage="validating")
-        log("Validating the generated workbook…", "head")
-        checks = validate_output(str(out_path), tpl["path"], ok, info)
+        log("Checking the exported workbook…", "head")
+        checks = validate_output(str(out_path), str(TEMPLATE_PATH), ok, info)
+        checks.append((_sha256(TEMPLATE_PATH) == template_hash,
+                       "Internal template unchanged (templates/tracer_summary_template.xlsx)"))
         for passed, msg in checks:
             log(("✓ " if passed else "✗ FAILED: ") + msg, "ok" if passed else "err")
         n_fail = sum(1 for p, _ in checks if not p)
-        warnings = sum(1 for e in job["log"] if e["t"] == "warn")
         job["result"] = {
             "success": n_fail == 0,
             "files_processed": len(ok),
             "findings": sum(len(r.findings) for r in ok),
             "rows": len(info["rows"]),
             "errors": len(failed),
-            "warnings": warnings,
+            "skipped": len(wbres.skipped),
+            "warnings": sum(1 for e in job["log"] if e["t"] == "warn"),
             "failed": failed,
             "checks_passed": len(checks) - n_fail,
             "checks_total": len(checks),
             "checks": [{"ok": p, "m": m} for p, m in checks],
             "units": [{"unit": r.unit, "score": fmt_pct(r.final_score), "findings": len(r.findings),
-                       "file": r.file_name} for r in ok],
+                       "file": r.sheet_name} for r in ok],
             "download_url": "/api/download/%s" % job["id"],
             "download_name": job["download_name"],
         }
         job.update(status="done", stage="done")
     except PermissionError:
-        log("ERROR: could not save the output file (permission denied).", "err")
+        log("ERROR: could not save the exported file (permission denied).", "err")
         job.update(status="failed", stage="done", result={"success": False, "message": "Could not save the output."})
     except Exception as e:
         log("ERROR: " + str(e), "err")
@@ -367,7 +294,7 @@ def download(job_id):
     job = JOBS.get(job_id)
     path = OUTPUT_DIR / ("%s.xlsx" % job_id)
     if not job or not path.exists():
-        return jsonify({"error": "File not found - please generate again."}), 404
+        return jsonify({"error": "File not found - please click EXPORT again."}), 404
     return send_file(str(path), as_attachment=True, download_name=job["download_name"],
                      mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 
@@ -412,6 +339,10 @@ def _open_browser(url):
 
 if __name__ == "__main__":
     _clean_work_dirs()
+    if os.environ.get("PORT"):
+        # Started directly on a server (e.g. Render without Gunicorn): listen on all interfaces.
+        app.run(host="0.0.0.0", port=int(os.environ["PORT"]), debug=False, threaded=True)
+        sys.exit(0)
     port = _free_port(PREFERRED_PORT)
     url = "http://127.0.0.1:%d" % port
     print("=" * 64)

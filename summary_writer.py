@@ -11,6 +11,7 @@ Template structure (detected dynamically, observed in TRACER.SUMMERY.MCH.2026):
   * "TOTAL SCORE :" row with =AVERAGE(...)           -> moved below the new data
   * Helper lists (Yes/No in Z1:Z2, month list in T14:T25) -> untouched
 """
+import os
 import re
 from copy import copy
 from dataclasses import dataclass
@@ -138,6 +139,10 @@ def _apply_snapshot_style(ws, row, snap, first_col, last_col):
 
 
 def write_summary(template_path, results, output_path, layout=LAYOUT_PER_UNIT, month_value=None, log=print):
+    # The template is only ever READ: openpyxl loads it into memory and the result is
+    # saved to a different file, so the template on disk is never modified.
+    if os.path.abspath(output_path) == os.path.abspath(template_path):
+        raise ValueError("Refusing to overwrite the Tracer Summary template.")
     wb = openpyxl.load_workbook(template_path)
     ws = pick_template_sheet(wb)
     header_row, cols, first_col, last_col, total_row, old_end = find_template_layout(ws)

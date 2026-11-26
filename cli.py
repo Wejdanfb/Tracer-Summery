@@ -1,101 +1,74 @@
 """
-Tracer Summary - optional COMMAND-LINE mode (the normal way to use the tool is run.bat,
-which opens the web interface).
+Tracer Summary - optional COMMAND-LINE mode.
+The normal way to use the tool is run.bat, which opens the web interface.
 
-CLI:  python cli.py --template "TRACER SUMMARY TEMPLATE.xlsx" --out "TRACER SUMMARY.xlsx" tracer1.xlsx tracer2.xlsx ...
-      optional: --month 09/2026   --keep-duplicates
+    python cli.py "TRACER.MCH.NADA.NOV.26.xlsx"  --out "TRACER SUMMARY.xlsx"
+
+Reads ONE workbook, finds every Nursing Tracer worksheet in it, and fills the
+internal template  templates/tracer_summary_template.xlsx  (never modified).
 """
 import argparse
-import datetime as dt
+import hashlib
 import os
 import sys
+from pathlib import Path
 
-from core import find_duplicate_files, remove_indices, process_all, duplicate_units, write_and_validate
-from summary_writer import LAYOUT_PER_FINDING, LAYOUT_PER_UNIT
+from core import duplicate_units, write_and_validate
+from excel_utils import fmt_pct
+from summary_writer import LAYOUT_PER_UNIT
+from tracer_processor import process_workbook
 
-APP_TITLE = "Tracer Summary Generator — MCH Nursing"
-DEFAULT_OUTPUT = "TRACER SUMMARY.xlsx"
-
-
-def parse_month(text):
-    text = (text or "").strip()
-    if not text:
-        return None
-    for fmt in ("%m/%Y", "%m-%Y", "%Y-%m", "%b %Y", "%B %Y", "%m/%y"):
-        try:
-            d = dt.datetime.strptime(text, fmt)
-            return dt.datetime(d.year, d.month, 1)
-        except ValueError:
-            pass
-    raise ValueError("Month/Year '%s' not understood. Use MM/YYYY, e.g. 09/2026." % text)
+TEMPLATE_PATH = Path(__file__).resolve().parent / "templates" / "tracer_summary_template.xlsx"
 
 
-def same_file(a, b):
-    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+def _sha256(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def final_report(log, ok, failed, output, checks):
-    total_findings = sum(len(r.findings) for r in ok)
-    log("")
-    log("=" * 60)
-    all_passed = checks is not None and all(p for p, _ in checks)
-    if ok and all_passed and not failed:
-        log("Completed successfully.")
-    elif ok:
-        log("Completed with issues (see above).")
-    else:
-        log("FAILED — no tracer file could be processed.")
-    log("%d files processed." % len(ok))
-    log("%d findings extracted." % total_findings)
-    if failed:
-        log("%d file(s) FAILED:" % len(failed))
-        for r in failed:
-            log("   ✗ %s — %s" % (r.file_name, "; ".join(r.errors)))
-    if checks is not None:
-        log("Validation: %d/%d checks passed." % (sum(1 for p, _ in checks if p), len(checks)))
-    if output and ok:
-        log("Output: %s" % output)
-    log("=" * 60)
-
-
-# ===========================================================================
-# CLI
-# ===========================================================================
 def run_cli(argv):
     try:  # Windows consoles may not support the check-mark characters
         sys.stdout.reconfigure(errors="replace")
     except Exception:
         pass
-    ap = argparse.ArgumentParser(description="Generate TRACER SUMMARY.xlsx from Nursing Tracer files")
-    ap.add_argument("--template", required=True)
-    ap.add_argument("--out", default=DEFAULT_OUTPUT)
-    ap.add_argument("--month", default="")
-    ap.add_argument("--keep-duplicates", action="store_true")
-    ap.add_argument("tracers", nargs="+")
+    ap = argparse.ArgumentParser(description="Export a Tracer Summary from one multi-worksheet tracer workbook")
+    ap.add_argument("workbook")
+    ap.add_argument("--out", default="TRACER SUMMARY.xlsx")
     a = ap.parse_args(argv)
 
-    import glob
-    paths = []
-    for t in a.tracers:  # Windows cmd does not expand wildcards itself
-        paths.extend(sorted(glob.glob(t)) if any(ch in t for ch in "*?[") else [t])
-    for p in paths:
-        if same_file(p, a.out) or same_file(a.template, a.out):
-            print("ERROR: output file must not overwrite a source file or the template.")
-            return 2
-    dups = find_duplicate_files(paths)
-    for _, d, orig in dups:
-        print("WARNING: Duplicate file detected: %s (same as %s)" % (os.path.basename(d), os.path.basename(orig)))
-    if dups and not a.keep_duplicates:
-        paths = remove_indices(paths, dups)
-        print("         Duplicates removed (use --keep-duplicates to keep them).")
-    ok, failed = process_all(paths, log=print)
+    if os.path.abspath(a.out) in (os.path.abspath(a.workbook), os.path.abspath(TEMPLATE_PATH)):
+        print("ERROR: the output file must not overwrite the workbook or the template.")
+        return 2
+    before = _sha256(TEMPLATE_PATH)
+    wb = process_workbook(a.workbook)
+    if wb.error:
+        print("ERROR:", wb.error)
+        return 1
+    for name, why in wb.skipped:
+        print("Skipped worksheet '%s' — %s" % (name, why))
+    ok, failed = [], []
+    for i, res in enumerate(wb.tracers, 1):
+        print("Processing %d of %d — worksheet '%s'" % (i, len(wb.tracers), res.sheet_name))
+        for w in res.warnings:
+            print("  WARNING:", w)
+        if not res.ok:
+            for e in res.errors:
+                print("  ERROR:", e)
+            failed.append(res)
+            continue
+        print("  ✓ Unit: %s · Final score: %s · %d findings" % (res.unit, fmt_pct(res.final_score), len(res.findings)))
+        ok.append(res)
     for unit, rs in duplicate_units(ok).items():
-        print("WARNING: Unit '%s' appears in several files: %s" % (unit, ", ".join(r.file_name for r in rs)))
-    checks = None
-    if ok:
-        _, checks = write_and_validate(a.template, ok, a.out, layout=LAYOUT_PER_UNIT, month=parse_month(a.month), log=print)
-    final_report(print, ok, failed, a.out, checks)
-    return 0 if ok and not failed and all(p for p, _ in checks) else 1
+        print("WARNING: unit '%s' appears in several worksheets: %s" % (unit, ", ".join(r.sheet_name for r in rs)))
+    if not ok:
+        print("No tracer worksheet could be processed.")
+        return 1
+    _, checks = write_and_validate(str(TEMPLATE_PATH), ok, a.out, layout=LAYOUT_PER_UNIT, log=print)
+    same = _sha256(TEMPLATE_PATH) == before
+    print(("  ✓ " if same else "  ✗ FAILED: ") + "Internal template unchanged")
+    passed = sum(1 for p, _ in checks if p) + (1 if same else 0)
+    print("\n%d units exported, %d worksheet(s) with errors, %d skipped. Checks: %d/%d passed. Output: %s"
+          % (len(ok), len(failed), len(wb.skipped), passed, len(checks) + 1, a.out))
+    return 0 if not failed and passed == len(checks) + 1 else 1
 
 
 if __name__ == "__main__":

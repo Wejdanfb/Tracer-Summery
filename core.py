@@ -1,6 +1,6 @@
 """
 core.py
-Orchestration shared by the GUI (main.py) and the command-line mode.
+Shared helpers used by the web app (app.py) and the command-line mode (cli.py).
 """
 import os
 from collections import OrderedDict, defaultdict

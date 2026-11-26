@@ -58,10 +58,13 @@ class ChecklistItem:
 
     @property
     def finding_text(self):
-        """Notes exactly as written if present, otherwise the checklist description."""
+        """Notes as written if present, otherwise the checklist description.
+        Only leading/trailing spaces and line breaks are trimmed (cells often end with a
+        stray newline, which would leave empty lines inside the combined findings cell);
+        the wording and any line breaks inside the text are kept exactly."""
         if self.has_notes:
-            return self.notes if isinstance(self.notes, str) else str(self.notes)
-        return self.description
+            return (self.notes if isinstance(self.notes, str) else str(self.notes)).strip()
+        return self.description.strip()
 
     @property
     def std_label(self):
@@ -91,6 +94,7 @@ class ChecklistItem:
 @dataclass
 class TracerResult:
     path: str
+    display: str = ""  # e.g. worksheet name when the tracer comes from a multi-sheet workbook
     sheet_name: str = ""
     unit: str = ""
     final_score: Optional[float] = None
@@ -103,7 +107,7 @@ class TracerResult:
 
     @property
     def file_name(self):
-        return os.path.basename(self.path)
+        return self.display or os.path.basename(self.path)
 
     @property
     def ok(self):
@@ -275,7 +279,12 @@ def process_tracer(path):
         except Exception:
             res.errors.append("Could not find checklist table (header row with No / Checklist items / Scoring).")
         return res
-    ws_v = wb_v[ws.title]
+    return _process_sheet(res, ws, wb_v[ws.title], header_row, cols)
+
+
+def _process_sheet(res, ws, ws_v, header_row, cols):
+    """Extract one tracer from ONE worksheet (ws = formulas, ws_v = cached values).
+    Same rules for single-tracer files and for every worksheet of a multi-sheet workbook."""
     res.sheet_name, res.header_row, res.columns = ws.title, header_row, cols
 
     if "notes" not in cols:
@@ -298,13 +307,18 @@ def process_tracer(path):
     nums = [i.number for i in res.items]
     if len(set(nums)) != len(nums):
         res.warnings.append("Duplicate checklist item numbers found.")
+    unscored = []
     for it in res.items:
         if it.score in (0, 1) and not it.std_label:
             res.warnings.append("Item %d (row %d) is scored %s but has no STD No." % (it.number, it.row, it.score))
         if it.score is None:
-            res.warnings.append("Item %d (row %d) has no score - treated as not scored (excluded)." % (it.number, it.row))
+            unscored.append(str(it.number))
         elif isinstance(it.score, str) and it.score.startswith("INVALID"):
             res.warnings.append("Item %d (row %d) has an unrecognised score %r - excluded." % (it.number, it.row, it.raw_score))
+
+    if unscored:
+        res.warnings.append("%d item(s) have no score - treated as not scored (excluded): item %s."
+                            % (len(unscored), ", ".join(unscored)))
 
     # --- Final score ---
     pct, where, no_cache = _find_final_score(ws, ws_v)
@@ -324,3 +338,53 @@ def process_tracer(path):
     else:
         res.errors.append("Could not identify Final Score.")
     return res
+
+
+# ---------------------------------------------------------------------------
+# ONE workbook containing MANY tracer worksheets
+# ---------------------------------------------------------------------------
+@dataclass
+class WorkbookResult:
+    path: str
+    tracers: List[TracerResult] = field(default_factory=list)      # valid tracer worksheets, in sheet order
+    skipped: List[tuple] = field(default_factory=list)              # (sheet name, reason) - not tracers
+    error: str = ""                                                  # workbook could not be opened
+
+    @property
+    def file_name(self):
+        return os.path.basename(self.path)
+
+
+def _is_blank_tracer(ws_v, header_row, cols):
+    """A tracer-shaped sheet nobody filled in (spare 'Unit.5' style sheet):
+    no unit in C6 and no checklist item scored."""
+    if not is_blank(MergedLookup(ws_v).value(6, 3)):
+        return False
+    probe = TracerResult(path="")
+    return all(it.score is None for it in _read_items(ws_v, header_row, cols, probe))
+
+
+def process_workbook(path, display_name=None):
+    """Scan EVERY worksheet. A worksheet is a tracer only if its own checklist header
+    (No / STD No. / Checklist items / Scoring / Notes) is found - worksheet names are never used
+    to decide. Each tracer worksheet is processed independently with the standard rules."""
+    wbres = WorkbookResult(path=display_name or path)
+    try:
+        wb_f = openpyxl.load_workbook(path, data_only=False)
+        wb_v = openpyxl.load_workbook(path, data_only=True)
+    except Exception as e:  # noqa
+        wbres.error = "Could not open workbook (%s)." % e
+        return wbres
+    for ws in wb_f.worksheets:
+        hidden = " (hidden sheet)" if ws.sheet_state != "visible" else ""
+        header_row, cols = find_header(ws)
+        if not header_row:
+            wbres.skipped.append((ws.title, "not a tracer checklist" + hidden))
+            continue
+        ws_v = wb_v[ws.title]
+        if _is_blank_tracer(ws_v, header_row, cols):
+            wbres.skipped.append((ws.title, "blank tracer - no unit in C6 and no scores" + hidden))
+            continue
+        res = TracerResult(path=path, display=ws.title)
+        wbres.tracers.append(_process_sheet(res, ws, ws_v, header_row, cols))
+    return wbres

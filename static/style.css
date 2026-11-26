@@ -267,6 +267,34 @@ code {
 footer { text-align: center; color: var(--slate); font-size: 13px; margin-top: 36px; padding-top: 20px; border-top: 1px solid var(--border); }
 footer p { margin: 0; }
 
+/* ---------- Uploaded workbook card ---------- */
+.workbook-card { border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--mist); padding: 14px 16px; }
+.workbook-head { display: flex; align-items: center; gap: 14px; }
+.workbook-text { flex: 1; min-width: 0; }
+.workbook-name { font-weight: 600; color: var(--navy); word-break: break-word; }
+.workbook-sub { font-size: 13px; color: var(--slate); }
+.workbook-sub.err { color: var(--error); }
+.details-inline { margin-top: 12px; }
+.details-inline .table-wrap { margin-top: 8px; }
+.row-skipped td { color: var(--slate); }
+.row-skipped .issue { color: var(--slate); }
+.badge-muted { background: #EEF2F6; color: var(--slate); }
+.txt-err { color: var(--error); }
+
+/* ---------- File Name + EXPORT ---------- */
+.export-row { display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; }
+.export-name { flex: 1 1 320px; min-width: 0; }
+.btn-export {
+  background: var(--blue); color: var(--navy); border-color: var(--blue);
+  padding: 12px 44px; font-size: 16px; font-weight: 700; letter-spacing: .08em; min-height: 46px;
+}
+.btn-export:hover:not(:disabled) { background: var(--soft); border-color: var(--soft); }
+.btn-export:disabled { background: #DCE6EC; border-color: #DCE6EC; color: var(--slate); cursor: not-allowed; }
+.export-status { margin: 12px 0 0; color: var(--slate); font-size: 13.5px; }
+.export-status b { color: var(--navy); }
+.progress-block { margin-top: 16px; }
+.progress-block .progress-now { font-weight: 500; font-size: 13.5px; margin: 0; }
+
 /* ---------- Responsive ---------- */
 @media (max-width: 760px) {
   .page { padding: 0 16px 36px; }
@@ -277,6 +305,7 @@ footer p { margin: 0; }
   .options { grid-template-columns: 1fr; }
   .stats { grid-template-columns: repeat(2, 1fr); }
   .panel { padding: 20px; }
-  .generate-row .btn-generate, .download-row .btn { width: 100%; }
+  .btn-export, .download-row .btn { width: 100%; }
+  .workbook-head { flex-wrap: wrap; }
 }
 [hidden] { display: none !important; }
